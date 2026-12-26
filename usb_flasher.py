@@ -31,7 +31,7 @@ for index, device in enumerate(safe_drives, start=1):
 
 # Search /home for .iso files
 find_iso_files = subprocess.run(
-    ['find', '/home', '-type', 'f', '-iname', '*.iso'],
+    ['find', '/home','-maxdepth','3','-not','-path','*/.*', '-type', 'f', '-iname', '*.iso'],
     stdout=subprocess.PIPE,
     text=True,
     stderr=subprocess.DEVNULL,
