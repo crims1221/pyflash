@@ -25,9 +25,7 @@ How to run it
 1. Clone the repo:bash
 git clone https://github.com/crims1221/pyflash.git
 cd pyflash
-Use code with caution.
 2. Run it with sudo python3 usb_flasher.py
-Use code with caution.
 3. Paste the full path to your .iso file and enter the target USB drive name when prompted.
 
 Heads up
