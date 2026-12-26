@@ -76,7 +76,7 @@ for child in selected_device.get('children', []):
   subprocess.run(
       ['umount', f"/dev/{child['name']}"], stderr=subprocess.DEVNULL
   )
-  print(f"unmounted partition '{child['name']}'")
+  print(f"Ensuring partition '{child['name']}' is unmounted")
 
 subprocess.run([
     'dd',
