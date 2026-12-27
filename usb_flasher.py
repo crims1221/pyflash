@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import hashlib
+import sys
 import json
 import os
 import subprocess
@@ -133,6 +134,11 @@ def verify_flash(iso_file, target_dev):
   return image_hash.hexdigest() == device_hash.hexdigest()
 
 def main():
+  if os.geteuid() != 0:
+    print('Root privilleges are required to write to USB drives')
+    os.execvp('sudo', ['sudo', sys.executable] + sys.argv)
+
+
   safe_drives = get_safe_drives()
   if not safe_drives:
     print('No safe removable drives found!')
