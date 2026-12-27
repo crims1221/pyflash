@@ -32,16 +32,13 @@ git clone https://github.com/crims1221/pyflash.git
 cd pyflash
 chmod +x install.sh
 ./install.sh
-Use code with caution.
 2. Run sudo pyflash from any folder:bash
 sudo pyflash
-Use code with caution.
 
 Option 2: Run directly without installing
 
 bash
 sudo python3 usb_flasher.py
-Use code with caution.
 
 Heads up
 
