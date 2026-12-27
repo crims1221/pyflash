@@ -142,11 +142,16 @@ def main():
   iso_list = find_images()
   iso_file = select_image(iso_list)
 
-  unmount_partitions(selected_device)
-  flash_image(iso_file, target_dev)
+  confirm_flash_device = input(f"Are you sure you want to flash '{selected_device['name']}' with {iso_file}? (Y/n): ").strip().lower()
 
+  if(confirm_flash_device == "y"):
+    unmount_partitions(selected_device)
+    flash_image(iso_file, target_dev)
+  else:
+    print("Cancelling...")
+    exit()
   verify_choice = (
-      input('Verify written data against original image? (y/N): ').strip().lower()
+      input('Verify written data against original image? (Y/n): ').strip().lower()
   )
 
   if verify_choice == 'y':
