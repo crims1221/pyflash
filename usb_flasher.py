@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 import gzip
 import hashlib
 import json
@@ -194,9 +195,61 @@ def verify_flash(iso_file, target_dev):
     return image_hash.hexdigest() == device_hash.hexdigest()
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog = 'pyflash',
+        description='A simple, safe CLI tool for flashing OS images onto USB drives on linux'
+    )
+    parser.add_argument(
+        '-i', '--image',
+        help='Path to the .iso, .img, .xz or .gz image file'
+    )
+    parser.add_argument(
+        '-d', '--device',
+        help='Target USB device path (e.g., /dev/sdb or sdb)'
+    )
+    parser.add_argument(
+        '--verify',
+        action='store_true',
+        help='Automatically verify written USB bytes against the image after flashing'
+    )
+    parser.add_argument(
+        '--sha256',
+        help='Verify the image file against an official SHA256 hash before flashing to the USB drive'
+    )
+    return parser.parse_args()
+
+def verify_distro_checksum(iso_file, expected_hash):
+    expected_hash = expected_hash.strip().lower()
+    print('\nChecking file against official SHA256 checksum...')
+
+    file_hash = hashlib.sha256()
+    chunk_size =4 * 1024 * 1024
+
+    with open(iso_file, 'rb') as f:
+        while chunk := f.read(chunk_size):
+            file_hash.update(chunk)
+
+    actual_hash = file_hash.hexdigest()
+
+    if actual_hash == expected_hash:
+        print('SUCCESS: File matches the official distro checksum!')
+    else:
+        print('\nWARNING: Checksum mismatch! Your download may be corrupted or tampered with.')
+        print(f'Expected: {expected_hash}')
+        print(f'Actual:   {actual_hash}')
+        proceed = input('Continue flashing anyway? (Y/n): ').strip().lower()
+        if proceed != 'y':
+            print('Aborting...')
+            exit()
+
+
+
 def main():
+    args = parse_args()
+
     if os.geteuid() != 0:
-        print('Root privileges are required to write to USB drives.')
+        print('Root privilleges are required to write to USB drives')
         os.execvp('sudo', ['sudo', sys.executable] + sys.argv)
 
     safe_drives = get_safe_drives()
@@ -204,11 +257,32 @@ def main():
         print('No safe removable drives found!')
         exit()
 
-    selected_device = select_drive(safe_drives)
+    if args.device:
+        dev_input = args.device if args.device.startswith('/dev/') else f'/dev/{args.device}'
+        selected_device = None
+        for d in safe_drives:
+            if f"/dev/{d['name']}" == dev_input:
+                selected_device = d
+                break
+        if not selected_device:
+            print(f"ERROR: '{dev_input}' is not a valid removable USB drive. Aborting!")
+            exit()
+    else:
+        selected_device = select_drive(safe_drives)
+
     target_dev = f"/dev/{selected_device['name']}"
 
-    iso_list = find_images()
-    iso_file = select_image(iso_list)
+    if args.image:
+        iso_file = os.path.expanduser(args.image)
+        if not os.path.isfile(iso_file):
+            print(f"ERROR: Cannot find image file '{iso_file}'. Aborting!")
+            exit()
+    else:
+        iso_list = find_images()
+        iso_file = select_image(iso_list)
+
+    if args.sha256:
+        verify_distro_checksum(iso_file, args.sha256)
 
     confirm_flash_device = (
         input(
@@ -226,17 +300,22 @@ def main():
         print('Cancelling...')
         exit()
 
-    verify_choice = (
-        input('Verify written data against original image? (Y/n): ')
-        .strip()
-        .lower()
-    )
+    if args.verify:
+        do_verify = True
+    else:
+        verify_choice = (
+            input('Verify written data against original image? (Y/n): ')
+            .strip()
+            .lower()
+        )
+        do_verify =(verify_choice == 'y')
 
-    if verify_choice == 'y':
+    if do_verify:
         if verify_flash(iso_file, target_dev):
-            print('SUCCESS: Checksums match! The USB drive is 100% verified.')
+            print('SUCCESS: Checksums match! The USB drive is 100% verified')
         else:
-            print('WARNING: Checksums do NOT match! The USB drive may be corrupted.')
+            print('WARNING: Checksums do NOT match! The USB drive may be corrupted')
+
 
 
 if __name__ == '__main__':
