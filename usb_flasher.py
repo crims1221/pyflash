@@ -113,6 +113,26 @@ def unmount_partitions(selected_device):
         )
         print(f"Ensuring partition '{child['name']}' is unmounted")
 
+def restore_drive(target_dev):
+    print(f"\nWiping old signatures on {target_dev}...")
+    wipe_result = subprocess.run(['wipefs', '-a', target_dev])
+    if wipe_result.returncode != 0:
+        print(f"\nERROR: Failed to wipe drive signatures!")
+        exit()
+
+    print(f"Formatting {target_dev} as FAT32...")
+    format_result = subprocess.run(['mkfs.vfat', '-F', '32',
+     '-I' ,
+     '-n',
+     'PYFLASH',
+     target_dev])
+
+    if format_result.returncode != 0:
+        print("\nERROR: Failed to format drive!")
+        exit()
+
+    print(f"\nSUCCESS: {target_dev} has been restored to normal FAT32 storage!")
+
 
 def flash_image(iso_file, target_dev):
     lower_name = iso_file.lower()
@@ -233,6 +253,11 @@ def parse_args():
         '--sha256',
         help='Verify the image file against an official SHA256 hash before flashing to the USB drive'
     )
+    parser.add_argument(
+        '--restore',
+        action='store_true',
+        help='Wipe a flashed USB drive and format it back to normal FAT32 storage',
+    )
     return parser.parse_args()
 
 
@@ -290,6 +315,22 @@ def main():
         selected_device = select_drive(safe_drives)
 
     target_dev = f"/dev/{selected_device['name']}"
+
+    if args.restore:
+        confirm_restore = (
+            input(
+                "Are you sure you want to wipe and format"
+                f" '{selected_device['name']}' to FAT32? (Y/n): "
+            )
+            .strip()
+            .lower()
+        )
+        if confirm_restore == "y":
+            unmount_partitions(selected_device)
+            restore_drive(target_dev)
+        else:
+            print("Cancelling...")
+        return
 
     # Use -i flag if passed, otherwise scan /home and show interactive menu
     if args.image:
