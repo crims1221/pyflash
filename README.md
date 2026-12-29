@@ -15,6 +15,7 @@ What it does
 • Auto-finds images & drives: Scans /home for .iso, .img, .xz, and .gz files and gives you simple numbered menus for picking your image and USB stick (or lets you pass them directly via CLI flags).
 • Streams compressed images directly: Uses xzcat and zcat piped straight into dd so you can flash .img.xz or .iso.gz archives without extracting them first.
 • Optional pre-flash & post-flash SHA256 checks: Can verify your downloaded image against an official distro SHA256 hash (--sha256) before flashing, and read back written USB bytes (--verify) after flashing to confirm zero corruption.
+• Format the drive back to FAT32 (--restore)
 • Confirmation & auto-unmount: Asks you to confirm before unmounting any active partitions on the USB stick and overwriting the drive.
 • No extra dependencies: Uses Python's standard library alongside native Linux tools to copy bytes cleanly and show live progress.
 
@@ -51,9 +52,12 @@ You can skip the interactive menus by passing flags directly:
 • --sha256 <hash> — Verify the image file against an official distro SHA256 checksum before flashing
 • --verify — Automatically verify written USB bytes against the image after flashing
 • -h, --help — Show the help menu
+• --restore — Wipe a flashed USB drive and format it back to normal FAT32 storage
 Example:
 bash
 pyflash -i ~/Downloads/fedora.iso -d /dev/sdb --verify
+
+
 
 Heads up
 
