@@ -3,6 +3,8 @@ pyflash
 A quick, simple, and safe CLI tool for flashing .iso, .img, .xz, and .gz files onto USB drives on Linux, built with Python.
 I made this because I wanted a super simple way to create bootable USB sticks straight from the terminal without dealing with heavy GUI apps—and without risking a typo in dd wiping my main hard drive.
 
+![pyflash demo](assets/demo.gif)
+
 OS Support
 
 Linux only. This script calls native Linux tools (lsblk, find, umount, dd, xzcat, and zcat) and writes directly to /dev/ block devices, so it won't work on Windows or macOS. Tested on Fedora, though it should run fine on Ubuntu, Arch, Debian, and most other distros.
