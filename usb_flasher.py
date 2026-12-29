@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 import argparse
-import gzip
 import hashlib
 import json
-import lzma
 import os
 import subprocess
 import sys
 
 
+# Run lsblk command and capture the output
 def get_safe_drives():
     get_usb_flash_drive = subprocess.run(
         ['lsblk', '-J', '-o', 'NAME,SIZE,TYPE,MOUNTPOINT,RM,MODEL'],
@@ -18,6 +17,7 @@ def get_safe_drives():
     data = json.loads(get_usb_flash_drive.stdout)
     safe_drives = []
 
+    # Filter for safe removable whole disks
     for device in data.get('blockdevices', []):
         if device.get('rm') is True and device.get('type') == 'disk':
             safe_drives.append(device)
@@ -35,6 +35,7 @@ def select_drive(safe_drives):
 
     drive_choice = input('Select USB drive number: ').strip()
 
+    # Check if index is listed
     if (
         not drive_choice.isdigit()
         or int(drive_choice) < 1
@@ -47,6 +48,7 @@ def select_drive(safe_drives):
 
 
 def find_images():
+    # Search /home for .iso, .img, .xz, and .gz files
     find_iso_files = subprocess.run(
         [
             'find',
@@ -104,6 +106,7 @@ def select_image(iso_list):
 
 
 def unmount_partitions(selected_device):
+    # Unmount any mounted partitions on the selected USB drive
     for child in selected_device.get('children', []):
         subprocess.run(
             ['umount', f"/dev/{child['name']}"], stderr=subprocess.DEVNULL
@@ -114,13 +117,15 @@ def unmount_partitions(selected_device):
 def flash_image(iso_file, target_dev):
     lower_name = iso_file.lower()
 
+    # Check if the image is compressed
     if lower_name.endswith('.xz'):
-        decompressor = ['xzcat', iso_file]
+        decompressor = ['xzcat', '-T0', iso_file]
     elif lower_name.endswith('.gz'):
         decompressor = ['zcat', iso_file]
     else:
         decompressor = None
 
+    # Stream compressed image into dd, otherwise flash directly
     if decompressor is not None:
         print(f'\nStreaming compressed image {iso_file} -> {target_dev}...')
         decomp_proc = subprocess.Popen(decompressor, stdout=subprocess.PIPE)
@@ -130,7 +135,7 @@ def flash_image(iso_file, target_dev):
                 f'of={target_dev}',
                 'bs=4M',
                 'status=progress',
-                'oflag=sync',
+                'conv=fsync',
             ],
             stdin=decomp_proc.stdout,
         )
@@ -152,7 +157,7 @@ def flash_image(iso_file, target_dev):
             f'of={target_dev}',
             'bs=4M',
             'status=progress',
-            'oflag=sync',
+            'conv=fsync',
         ])
         if result.returncode != 0:
             print('\nERROR: Flashing failed!')
@@ -169,19 +174,30 @@ def verify_flash(iso_file, target_dev):
 
     print('\nVerifying written data (this may take a moment)...')
 
-    if lower_name.endswith('.xz'):
-        opener = lzma.open
-    elif lower_name.endswith('.gz'):
-        opener = gzip.open
-    else:
-        opener = open
-
     uncompressed_size = 0
-    with opener(iso_file, 'rb') as f:
-        while chunk := f.read(chunk_size):
-            image_hash.update(chunk)
-            uncompressed_size += len(chunk)
 
+    # Decompress on the fly if .xz or .gz, otherwise read raw image
+    if lower_name.endswith('.xz') or lower_name.endswith('.gz'):
+        cmd = (
+            ['xzcat', '-T0', iso_file]
+            if lower_name.endswith('.xz')
+            else ['zcat', iso_file]
+        )
+        decomp_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        if decomp_proc.stdout:
+            while chunk := decomp_proc.stdout.read(chunk_size):
+                image_hash.update(chunk)
+                uncompressed_size += len(chunk)
+        if decomp_proc.wait() != 0:
+            print('\nERROR: Failed to decompress image during verification!')
+            return False
+    else:
+        with open(iso_file, 'rb') as f:
+            while chunk := f.read(chunk_size):
+                image_hash.update(chunk)
+                uncompressed_size += len(chunk)
+
+    # Read back the exact written bytes from the USB drive
     bytes_read = 0
     with open(target_dev, 'rb') as f:
         while bytes_read < uncompressed_size:
@@ -197,7 +213,7 @@ def verify_flash(iso_file, target_dev):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        prog = 'pyflash',
+        prog='pyflash',
         description='A simple, safe CLI tool for flashing OS images onto USB drives on linux'
     )
     parser.add_argument(
@@ -219,13 +235,15 @@ def parse_args():
     )
     return parser.parse_args()
 
+
 def verify_distro_checksum(iso_file, expected_hash):
     expected_hash = expected_hash.strip().lower()
     print('\nChecking file against official SHA256 checksum...')
 
     file_hash = hashlib.sha256()
-    chunk_size =4 * 1024 * 1024
+    chunk_size = 4 * 1024 * 1024
 
+    # Hash the raw downloaded image file
     with open(iso_file, 'rb') as f:
         while chunk := f.read(chunk_size):
             file_hash.update(chunk)
@@ -244,12 +262,12 @@ def verify_distro_checksum(iso_file, expected_hash):
             exit()
 
 
-
 def main():
     args = parse_args()
 
+    # Auto-elevate with sudo if not running as root
     if os.geteuid() != 0:
-        print('Root privilleges are required to write to USB drives')
+        print('Root privileges are required to write to USB drives')
         os.execvp('sudo', ['sudo', sys.executable] + sys.argv)
 
     safe_drives = get_safe_drives()
@@ -257,6 +275,7 @@ def main():
         print('No safe removable drives found!')
         exit()
 
+    # Use -d flag if passed, otherwise show interactive drive menu
     if args.device:
         dev_input = args.device if args.device.startswith('/dev/') else f'/dev/{args.device}'
         selected_device = None
@@ -272,6 +291,7 @@ def main():
 
     target_dev = f"/dev/{selected_device['name']}"
 
+    # Use -i flag if passed, otherwise scan /home and show interactive menu
     if args.image:
         iso_file = os.path.expanduser(args.image)
         if not os.path.isfile(iso_file):
@@ -281,6 +301,7 @@ def main():
         iso_list = find_images()
         iso_file = select_image(iso_list)
 
+    # Check official distro hash if --sha256 was provided
     if args.sha256:
         verify_distro_checksum(iso_file, args.sha256)
 
@@ -300,6 +321,7 @@ def main():
         print('Cancelling...')
         exit()
 
+    # Auto-verify if --verify was passed, otherwise ask
     if args.verify:
         do_verify = True
     else:
@@ -308,14 +330,14 @@ def main():
             .strip()
             .lower()
         )
-        do_verify =(verify_choice == 'y')
+        do_verify = (verify_choice == 'y')
+
 
     if do_verify:
         if verify_flash(iso_file, target_dev):
             print('SUCCESS: Checksums match! The USB drive is 100% verified')
         else:
             print('WARNING: Checksums do NOT match! The USB drive may be corrupted')
-
 
 
 if __name__ == '__main__':
