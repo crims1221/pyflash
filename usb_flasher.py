@@ -5,21 +5,37 @@ import json
 import os
 import subprocess
 import sys
+import shutil
+
+
+def require_tool(tool_name, pkg_hint=''):
+    if shutil.which(tool_name) is None:
+        hint = f' (install {pkg_hint})' if pkg_hint else ''
+        print(f"ERROR: Required tool '{tool_name}' is not installed{hint}.")
+        exit(1)
 
 
 # Run lsblk command and capture the output
 def get_safe_drives():
-    get_usb_flash_drive = subprocess.run(
+    require_tool('lsblk', 'util-linux')
+    result = subprocess.run(
         ['lsblk', '-J', '-o', 'NAME,SIZE,TYPE,MOUNTPOINT,RM,MODEL'],
         capture_output=True,
         text=True,
     )
-    data = json.loads(get_usb_flash_drive.stdout)
-    safe_drives = []
+    if result.returncode != 0:
+        print('ERROR: Failed to list block devices with lsblk.')
+        exit(1)
 
-    # Filter for safe removable whole disks
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print('ERROR: Could not parse output from lsblk.')
+        exit(1)
+
+    safe_drives = []
     for device in data.get('blockdevices', []):
-        if device.get('rm') is True and device.get('type') == 'disk':
+        if device.get('rm') in (True,1,'1') and device.get('type') == 'disk':
             safe_drives.append(device)
 
     return safe_drives
@@ -106,14 +122,19 @@ def select_image(iso_list):
 
 
 def unmount_partitions(selected_device):
-    # Unmount any mounted partitions on the selected USB drive
+    require_tool('umount', 'util-linux')
     for child in selected_device.get('children', []):
-        subprocess.run(
-            ['umount', f"/dev/{child['name']}"], stderr=subprocess.DEVNULL
-        )
+        part_path = f"/dev/{child['name']}"
+        res = subprocess.run(['umount', part_path], capture_output=True, text=True)
+
+        if res.returncode != 0 and 'not mounted' not in res.stderr.lower():
+            print(f"ERROR: Failed to unmount {part_path}: {res.stderr.strip()}")
+            exit(1)
         print(f"Ensuring partition '{child['name']}' is unmounted")
 
 def restore_drive(target_dev):
+    require_tool('wipefs', 'util-linux')
+    require_tool('mkfs.vfat', 'dosfstools')
     print(f"\nWiping old signatures on {target_dev}...")
     wipe_result = subprocess.run(['wipefs', '-a', target_dev])
     if wipe_result.returncode != 0:
@@ -134,7 +155,21 @@ def restore_drive(target_dev):
     print(f"\nSUCCESS: {target_dev} has been restored to normal FAT32 storage!")
 
 
+def finish_device(target_dev):
+    subprocess.run(['sync'])
+    if shutil.which('udisksctl'):
+        eject = input('\nSafely power off USB drive now? (y/N): ').strip().lower()
+        if eject in ('y', 'yes', ''):
+            res = subprocess.run(['udisksctl', 'power-off', '-b', target_dev], capture_output=True, text=True)
+
+            if res.returncode == 0:
+                print(f'SUCCESS: {target_dev} is powered off and safe to remove.')
+            else:
+                print(f'Note: Could not power off drive ({res.stderr.strip()}), but sync is complete')
+
+
 def flash_image(iso_file, target_dev):
+    require_tool('dd', 'coreutils')
     lower_name = iso_file.lower()
 
     # Check if the image is compressed
@@ -217,6 +252,16 @@ def verify_flash(iso_file, target_dev):
                 image_hash.update(chunk)
                 uncompressed_size += len(chunk)
 
+    require_tool('blockdev', 'util-linux')
+    flush_res = subprocess.run(['blockdev', '--flushbufs', target_dev], capture_output=True, text=True)
+
+    if flush_res.returncode != 0:
+        print(
+            'WARNING: Could not flush device cache'
+            f'({flush_res.stderr.strip()}); verification may read cached data.'
+        )
+
+
     # Read back the exact written bytes from the USB drive
     bytes_read = 0
     with open(target_dev, 'rb') as f:
@@ -262,13 +307,32 @@ def parse_args():
 
 
 def verify_distro_checksum(iso_file, expected_hash):
-    expected_hash = expected_hash.strip().lower()
-    print('\nChecking file against official SHA256 checksum...')
+    expected_hash = expected_hash.strip()
 
+    if os.path.isfile(expected_hash):
+        iso_basename = os.path.basename(iso_file)
+        found_hash = None
+        with open(expected_hash, 'r', encoding='utf-8', errors='ignore') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+
+                parts = line.split()
+                if len(parts) >= 2 and parts[-1].lstrip('*') == iso_basename:
+                    found_hash = parts[0].lower()
+                    break
+        if not found_hash:
+            print(f"ERROR: Could not find checksum entry for '{iso_basename}' inside '{expected_hash}'")
+            exit(1)
+        expected_hash = found_hash
+    else:
+        expected_hash = expected_hash.lower()
+
+    print('\nChecking file against official SHA256 checksum...')
     file_hash = hashlib.sha256()
     chunk_size = 4 * 1024 * 1024
 
-    # Hash the raw downloaded image file
     with open(iso_file, 'rb') as f:
         while chunk := f.read(chunk_size):
             file_hash.update(chunk)
@@ -281,19 +345,28 @@ def verify_distro_checksum(iso_file, expected_hash):
         print('\nWARNING: Checksum mismatch! Your download may be corrupted or tampered with.')
         print(f'Expected: {expected_hash}')
         print(f'Actual:   {actual_hash}')
-        proceed = input('Continue flashing anyway? (Y/n): ').strip().lower()
-        if proceed != 'y':
+        proceed = input('Continue flashing anyway? (y/N): ').strip().lower()
+        if proceed not in ('y', 'yes'):
             print('Aborting...')
-            exit()
-
+            exit(1)
 
 def main():
     args = parse_args()
 
     # Auto-elevate with sudo if not running as root
     if os.geteuid() != 0:
+        if shutil.which('sudo') is None:
+            print('ERROR: Root privileges are required and sudo is not installed.')
+            exit(1)
         print('Root privileges are required to write to USB drives')
-        os.execvp('sudo', ['sudo', sys.executable] + sys.argv)
+        try:
+            os.execvp(
+                'sudo',
+                ['sudo', sys.executable, os.path.abspath(__file__)] + sys.argv[1:],
+            )
+        except OSError as e:
+            print(f'ERROR: Failed to run sudo: {e}')
+            exit(1)
 
     safe_drives = get_safe_drives()
     if not safe_drives:
@@ -320,14 +393,15 @@ def main():
         confirm_restore = (
             input(
                 "Are you sure you want to wipe and format"
-                f" '{selected_device['name']}' to FAT32? (Y/n): "
+                f" '{selected_device['name']}' to FAT32? (y/N): "
             )
             .strip()
             .lower()
         )
-        if confirm_restore == "y":
+        if confirm_restore in ('y', 'yes'):
             unmount_partitions(selected_device)
             restore_drive(target_dev)
+            finish_device(target_dev)
         else:
             print("Cancelling...")
         return
@@ -349,13 +423,13 @@ def main():
     confirm_flash_device = (
         input(
             f"Are you sure you want to flash '{selected_device['name']}' with"
-            f' {iso_file}? (Y/n): '
+            f' {iso_file}? (y/N): '
         )
         .strip()
         .lower()
     )
 
-    if confirm_flash_device == 'y':
+    if confirm_flash_device in ('y','yes'):
         unmount_partitions(selected_device)
         flash_image(iso_file, target_dev)
     else:
@@ -367,11 +441,11 @@ def main():
         do_verify = True
     else:
         verify_choice = (
-            input('Verify written data against original image? (Y/n): ')
+            input('Verify written data against original image? (y/N): ')
             .strip()
             .lower()
         )
-        do_verify = (verify_choice == 'y')
+        do_verify = verify_choice in ('y','yes')
 
 
     if do_verify:
@@ -379,7 +453,7 @@ def main():
             print('SUCCESS: Checksums match! The USB drive is 100% verified')
         else:
             print('WARNING: Checksums do NOT match! The USB drive may be corrupted')
-
+    finish_device(target_dev)
 
 if __name__ == '__main__':
     main()
