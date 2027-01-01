@@ -12,7 +12,7 @@ def require_tool(tool_name, pkg_hint=''):
     if shutil.which(tool_name) is None:
         hint = f' (install {pkg_hint})' if pkg_hint else ''
         print(f"ERROR: Required tool '{tool_name}' is not installed{hint}.")
-        exit(1)
+        sys.exit(1)
 
 
 # Run lsblk command and capture the output
@@ -25,13 +25,13 @@ def get_safe_drives():
     )
     if result.returncode != 0:
         print('ERROR: Failed to list block devices with lsblk.')
-        exit(1)
+        sys.exit(1)
 
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
         print('ERROR: Could not parse output from lsblk.')
-        exit(1)
+        sys.exit(1)
 
     safe_drives = []
     for device in data.get('blockdevices', []):
@@ -58,7 +58,7 @@ def select_drive(safe_drives):
         or int(drive_choice) > len(safe_drives)
     ):
         print('ERROR: Invalid drive selection. Aborting!')
-        exit()
+        sys.exit(1)
 
     return safe_drives[int(drive_choice) - 1]
 
@@ -116,21 +116,22 @@ def select_image(iso_list):
 
     if not os.path.isfile(iso_file):
         print(f"ERROR: Cannot find image file '{iso_file}'. Aborting!")
-        exit()
+        sys.exit(1)
 
     return iso_file
 
 
 def unmount_partitions(selected_device):
     require_tool('umount', 'util-linux')
-    for child in selected_device.get('children', []):
+    for child in [selected_device,*selected_device.get('children', [])]:
         part_path = f"/dev/{child['name']}"
-        res = subprocess.run(['umount', part_path], capture_output=True, text=True)
+        res = subprocess.run(['umount', part_path], capture_output=True, text=True, env={**os.environ, 'LC_ALL': 'C',})
 
         if res.returncode != 0 and 'not mounted' not in res.stderr.lower():
             print(f"ERROR: Failed to unmount {part_path}: {res.stderr.strip()}")
-            exit(1)
-        print(f"Ensuring partition '{child['name']}' is unmounted")
+            sys.exit(1)
+        kind = 'drive' if child is selected_device else 'partition'
+        print(f"Ensuring {kind} '{child['name']}' is unmounted")
 
 def restore_drive(target_dev):
     require_tool('wipefs', 'util-linux')
@@ -139,7 +140,7 @@ def restore_drive(target_dev):
     wipe_result = subprocess.run(['wipefs', '-a', target_dev])
     if wipe_result.returncode != 0:
         print(f"\nERROR: Failed to wipe drive signatures!")
-        exit()
+        sys.exit(1)
 
     print(f"Formatting {target_dev} as FAT32...")
     format_result = subprocess.run(['mkfs.vfat', '-F', '32',
@@ -150,7 +151,7 @@ def restore_drive(target_dev):
 
     if format_result.returncode != 0:
         print("\nERROR: Failed to format drive!")
-        exit()
+        sys.exit(1)
 
     print(f"\nSUCCESS: {target_dev} has been restored to normal FAT32 storage!")
 
@@ -159,7 +160,7 @@ def finish_device(target_dev):
     subprocess.run(['sync'])
     if shutil.which('udisksctl'):
         eject = input('\nSafely power off USB drive now? (y/N): ').strip().lower()
-        if eject in ('y', 'yes', ''):
+        if eject in ('y', 'yes'):
             res = subprocess.run(['udisksctl', 'power-off', '-b', target_dev], capture_output=True, text=True)
 
             if res.returncode == 0:
@@ -167,6 +168,29 @@ def finish_device(target_dev):
             else:
                 print(f'Note: Could not power off drive ({res.stderr.strip()}), but sync is complete')
 
+def check_image_fits(iso_file,target_dev):
+    image_size = os.path.getsize(iso_file)
+    if image_size == 0:
+        print(f"ERROR: '{iso_file}' is empty. Aborting!")
+        sys.exit(1)
+
+
+    if iso_file.lower().endswith(('.xz', '.gz')):
+        return
+
+    require_tool('blockdev', 'util-linux')
+    res = subprocess.run(['blockdev', '--getsize64', target_dev], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"ERROR: Could not read the size of {target_dev}: {res.stderr.strip()}")
+        sys.exit(1)
+
+    drive_size = int(res.stdout)
+    if image_size > drive_size:
+        print(
+            f"ERROR: Image is too big for {target_dev}"
+            f" ({image_size / 1e9:.2f} GB image, {drive_size / 1e9:.2f} GB drive). Nothing was written."
+        )
+        sys.exit(1)
 
 def flash_image(iso_file, target_dev):
     require_tool('dd', 'coreutils')
@@ -203,7 +227,7 @@ def flash_image(iso_file, target_dev):
 
         if dd_returncode != 0 or decomp_returncode != 0:
             print('\nERROR: Compressed flashing failed!')
-            exit()
+            sys.exit(1)
     else:
         print(f'\nFlashing {iso_file} -> {target_dev}...')
         result = subprocess.run([
@@ -216,7 +240,7 @@ def flash_image(iso_file, target_dev):
         ])
         if result.returncode != 0:
             print('\nERROR: Flashing failed!')
-            exit()
+            sys.exit(1)
 
     print('\nFlash complete!')
 
@@ -318,16 +342,24 @@ def verify_distro_checksum(iso_file, expected_hash):
                 if not line or line.startswith('#'):
                     continue
 
+                if line.startswith(f'SHA256 ({iso_basename}) = '):
+                    found_hash = line.split()[-1].lower()
+                    break
+
                 parts = line.split()
                 if len(parts) >= 2 and parts[-1].lstrip('*') == iso_basename:
                     found_hash = parts[0].lower()
                     break
+
         if not found_hash:
             print(f"ERROR: Could not find checksum entry for '{iso_basename}' inside '{expected_hash}'")
-            exit(1)
+            sys.exit(1)
         expected_hash = found_hash
     else:
         expected_hash = expected_hash.lower()
+        if len(expected_hash) != 64 or not all(c in '0123456789abcdef' for c in expected_hash):
+            print(f"ERROR: '{expected_hash}' is not a checksum file or a valid SHA256 hash.")
+            sys.exit(1)
 
     print('\nChecking file against official SHA256 checksum...')
     file_hash = hashlib.sha256()
@@ -348,7 +380,7 @@ def verify_distro_checksum(iso_file, expected_hash):
         proceed = input('Continue flashing anyway? (y/N): ').strip().lower()
         if proceed not in ('y', 'yes'):
             print('Aborting...')
-            exit(1)
+            sys.exit(1)
 
 def main():
     args = parse_args()
@@ -366,12 +398,12 @@ def main():
             )
         except OSError as e:
             print(f'ERROR: Failed to run sudo: {e}')
-            exit(1)
+            sys.exit(1)
 
     safe_drives = get_safe_drives()
     if not safe_drives:
         print('No safe removable drives found!')
-        exit()
+        sys.exit(1)
 
     # Use -d flag if passed, otherwise show interactive drive menu
     if args.device:
@@ -383,7 +415,7 @@ def main():
                 break
         if not selected_device:
             print(f"ERROR: '{dev_input}' is not a valid removable USB drive. Aborting!")
-            exit()
+            sys.exit(1)
     else:
         selected_device = select_drive(safe_drives)
 
@@ -411,10 +443,12 @@ def main():
         iso_file = os.path.expanduser(args.image)
         if not os.path.isfile(iso_file):
             print(f"ERROR: Cannot find image file '{iso_file}'. Aborting!")
-            exit()
+            sys.exit(1)
     else:
         iso_list = find_images()
         iso_file = select_image(iso_list)
+
+    check_image_fits(iso_file,target_dev)
 
     # Check official distro hash if --sha256 was provided
     if args.sha256:
@@ -434,7 +468,7 @@ def main():
         flash_image(iso_file, target_dev)
     else:
         print('Cancelling...')
-        exit()
+        sys.exit(1)
 
     # Auto-verify if --verify was passed, otherwise ask
     if args.verify:
@@ -447,13 +481,17 @@ def main():
         )
         do_verify = verify_choice in ('y','yes')
 
-
+    verify_failed = False
     if do_verify:
         if verify_flash(iso_file, target_dev):
             print('SUCCESS: Checksums match! The USB drive is 100% verified')
         else:
             print('WARNING: Checksums do NOT match! The USB drive may be corrupted')
+            verify_failed = True
     finish_device(target_dev)
+
+    if verify_failed:
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()
