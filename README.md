@@ -1,7 +1,7 @@
 
 pyflash
 
-https://github.com/user-attachments/assets/65013096-0546-40ad-aad5-f58f3d13a99e
+![pyflash demo](assets/demo.gif)
 
 
 A lightweight, safety-focused terminal tool for writing .iso, .img, .xz, and .gz disk images to USB drives on Linux.
